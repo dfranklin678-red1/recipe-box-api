@@ -9,6 +9,11 @@ import sqlite3
 
 from flask import Flask, g, jsonify, request
 
+from flask import Flask, g, jsonify, request
+from werkzeug.security import generate_password_hash
+
+
+
 DATABASE = "recipes.db"
 
 app = Flask(__name__)
@@ -127,6 +132,70 @@ def delete_recipe(recipe_id):
         return jsonify({"error": "recipe not found"}), 404
     return "", 204
 
+@app.post("/register")
+def register():
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({"error": "JSON body is required"}), 400
+
+    username = data.get("username")
+    email = data.get("email")
+    password = data.get("password")
+
+    # basic validation
+    if not username or not email or not password:
+        return jsonify({"error": "username, email, and password are required"}), 400
+
+    password_hash = generate_password_hash(password)
+
+    db = get_db()
+    try:
+        cur = db.execute(
+            "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+            (username, email, password_hash),
+        )
+        db.commit()
+    except sqlite3.IntegrityError:
+        # username or email already exists because of UNIQUE constraints
+        return jsonify({"error": "username or email already in use"}), 409
+
+    return jsonify({"id": cur.lastrowid, "username": username, "email": email}), 201
+
+from werkzeug.security import check_password_hash
+
+@app.post("/login")
+def login():
+    data = request.get_json() or {}
+    username = data.get("username")
+    password = data.get("password")
+
+    if not username or not password:
+        return jsonify({"error": "username and password are required"}), 400
+
+    db = get_db()
+    cur = db.execute(
+        "SELECT id, username, password_hash FROM users WHERE username = ?",
+        (username,),
+    )
+    user = cur.fetchone()
+
+    # Generic failure response (same for unknown user or wrong password)
+    def auth_failed():
+        return jsonify({"error": "invalid credentials"}), 401
+
+    if user is None:
+        return auth_failed()
+
+    stored_hash = user["password_hash"]
+
+    if not check_password_hash(stored_hash, password):
+        return auth_failed()
+
+    # Login success: return safe identity only
+    return jsonify({
+        "id": user["id"],
+        "username": user["username"],
+    }), 200
 
 if __name__ == "__main__":
     app.run(debug=True)
